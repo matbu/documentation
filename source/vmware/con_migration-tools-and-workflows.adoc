@@ -59,12 +59,13 @@ This allows for minimal downtime for the VMs.
 image::vmware_migration_cbt_2.png[CBT Step 2]
 
 [id="con_vmw-migration-workflow-proxy"]
-== Migration workflow with proxy VM
+== Migration workflow with a proxy VM
 
-The proxy VM transport workflow eliminates the need for VDDK by using a proxy virtual machine deployed in vCenter:
+An alternative workflow reads the source disks through a proxy VM running in vSphere instead of through VDDK on the conversion host:
 
-image::https://raw.githubusercontent.com/os-migrate/documentation/main/images/osm-migration-proxy-vmware-workflow.drawio.svg[Proxy VM workflow]
+. The VMware Migration Kit takes a snapshot of the source VM through the vSphere API.
+. The snapshot disk is hot-added to the proxy VM, read-only and independent-nonpersistent.
+. The conversion host connects to the nbdkit service running on the proxy VM and copies the disk into a Cinder volume with `nbdcopy`.
+. The disk is detached from the proxy VM, and the next disk of the VM is processed the same way.
 
-The proxy VM hot-attaches source VM snapshot disks in read-only mode and exports them via NBD (Network Block Device) protocol. The destination conversion host connects to the proxy VM to transfer disk data using nbdcopy.
-
-This workflow supports Change Block Tracking (CBT) for incremental migrations and simplifies the migration architecture by removing the requirement for VDDK libraries and direct ESXi host access on port 902.
+This workflow supports CBT for incremental migrations, and removes the need for VMware VIX DiskLib on the conversion host and for direct ESXi host access on port 902. For details, see xref:con_vmw-proxy-vm-transport[].

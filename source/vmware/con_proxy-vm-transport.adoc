@@ -3,55 +3,80 @@
 = Proxy VM disk transport
 
 [role="_abstract"]
-The proxy VM transport method allows migration without relying on VDDK by using a proxy virtual machine deployed in the VMware vCenter environment. The proxy VM hot-attaches source VM disks read-only and exports them via NBD (Network Block Device) protocol to the destination conversion host.
+The proxy VM disk transport reads source disks through a small Linux virtual machine (VM) running in vSphere instead of through the VMware Virtual Disk Development Kit (VDDK). The snapshot disk of each VM to migrate is hot-added to the proxy VM in read-only mode, and the conversion host reads it from the nbdkit service that runs permanently on the proxy. The transport uses no VDDK, no Network File Copy (NFC) protocol, and no SSH access to ESXi hosts.
 
-== How proxy VM transport works
+== How the proxy VM transport works
 
-The proxy VM acts as an NBD server inside the VMware environment:
+The proxy VM runs a single nbdkit service that exports the contents of `/dev/disk/by-id`:
 
-. The proxy VM is a Linux instance deployed in vCenter with nbdkit installed.
-. During migration, the source VM's snapshot disks are hot-attached to the proxy VM in read-only mode.
-. The proxy VM runs nbdkit to export each disk over NBD on a dedicated port.
-. The destination conversion host connects to the proxy VM via NBD and uses nbdcopy to transfer disk data.
-. After migration completes, disks are detached from the proxy VM.
+[source,bash]
+----
+nbdkit --readonly --port 10809 file dir=/dev/disk/by-id
+----
 
-This approach eliminates the need for VDDK libraries and direct ESXi host access (port 902), simplifying the migration architecture.
+The nbdkit `file` plugin resolves the NBD export name to a file in that directory at the moment a client connects. A disk that is hot-added long after nbdkit started is therefore served immediately, under the export name of its by-id link (`wwn-0x<disk-uuid>`).
 
-== Proxy VM requirements
+For each disk, a migration performs the following steps:
 
-* The proxy VM must be deployed in the same vCenter as the source VMs.
-* The proxy VM requires nbdkit to be installed and accessible via passwordless sudo.
-* The proxy VM must have sufficient SCSI controller slots to attach source disks (up to 60 disks can be attached across 4 SCSI controllers).
-* The proxy VM guest user must have passwordless sudo configured.
-* The proxy VM must enable disk UUID support (`disk.EnableUUID=TRUE` in VMware).
-* Network connectivity from the destination conversion host to the proxy VM on NBD ports (default range: 10809-10869).
+. The migration takes a snapshot of the source VM through the vSphere API.
+. The snapshot disk is hot-added to the proxy VM as read-only and independent-nonpersistent.
+. The conversion host connects to the nbdkit service on the proxy VM and copies the disk into a Cinder volume with `nbdcopy`.
+. The disk is detached from the proxy VM.
 
-== When to use proxy VM transport
+A migration therefore needs only two things: the vSphere API, to attach and detach disks, and a TCP connection from the conversion host to the nbdkit port.
 
-Consider using proxy VM transport when:
+[IMPORTANT]
+====
+Nothing is ever executed inside the proxy VM, and the migration needs no credentials for it.
+The proxy VM is reached over NBD only. SSH access to the proxy VM is used for initial provisioning and for debugging, never during a migration.
+====
 
-* You want to avoid VDDK licensing or deployment complexity.
-* Direct ESXi host access (port 902) is restricted by network policies.
-* You prefer managing migration through a centralized proxy within vCenter.
-* You need to migrate VMs from multiple ESXi hosts through a single proxy endpoint.
+== Parallelism and capacity
 
-== Comparison with VDDK transport
+A single port serves every disk, because exports are told apart by NBD export name. Concurrent migrations therefore need no port coordination. The limiting factor is the number of free SCSI slots on the proxy VM:
 
-.Proxy VM vs VDDK transport
+.Usable SCSI slots per controller
 [options="header"]
 |===
-| Feature | Proxy VM Transport | VDDK Transport
+| Controller | Targets | Usable per controller
 
-| VDDK library required | No | Yes
-| Direct ESXi access (port 902) | No | Yes
-| vCenter access (port 443) | Yes | Yes
-| CBT support | Yes | Yes
-| Proxy deployment | Manual or automated | Not applicable
-| Network path | Conversion host → Proxy VM → vCenter | Conversion host → ESXi → vCenter
+| PVSCSI, hardware version 14 and later (vSphere 6.7 and later) | 64 | 63
+| PVSCSI on older hardware, LSI Logic | 16 | 15
 |===
+
+A VM accepts up to 4 SCSI controllers, so a proxy VM on modern hardware holds approximately 250 disks at once, minus its own. The pre-check reports the real figure for a given proxy VM. To go further, add controllers or additional proxy VMs. In practice, destination storage saturates before the SCSI slots do.
+
+Disks of a multi-disk VM are migrated one after the other, so the free SCSI slots of a proxy VM limit how many *VMs* migrate in parallel, not how many disks a VM may have.
+
+== When to use the proxy VM transport
+
+Consider the proxy VM transport in the following situations:
+
+* VDDK cannot be deployed on the conversion host, or its licensing is not acceptable.
+* Direct ESXi host access on port 902 is restricted by network policy.
+* Migrations must reach several ESXi hosts through a single endpoint in vSphere.
+
+== Comparison with the VDDK transport
+
+.Proxy VM transport compared with VDDK transport
+[options="header"]
+|===
+| Feature | Proxy VM transport | VDDK transport
+
+| VMware VIX DiskLib required on the conversion host | No | Yes
+| nbdkit plugin required on the conversion host | No | Yes
+| Direct ESXi access, port 902 | No | Yes
+| vCenter access, port 443 | Yes | Yes
+| CBT support | Yes | Yes
+| Extra VM to operate in vSphere | Yes | No
+| Network path | Conversion host to proxy VM, plus vCenter API | Conversion host to ESXi, plus vCenter API
+|===
+
+With `transport: proxy`, the `conversion_host` role skips its VMware VIX DiskLib, custom plugin, and OpenVixDiskLib checks. A `custom_nbdkit_plugin` or `use_openvixdisklib` value left over from a VDDK setup no longer makes the run fail.
 
 == Limitations
 
-* The proxy VM must be manually deployed before migration, though automation for deployment is planned.
-* The proxy VM requires sufficient SCSI slots; migrations of VMs with more than 60 disks may require multiple proxy VMs or serial migration.
-* NBD ports on the proxy VM must be accessible from the conversion host.
+* The proxy VM is prepared before migration, either with the `proxy_vm` role or by hand. The collection does not yet build and deploy a proxy VM image.
+* The proxy VM must run on an ESXi host that can access the datastores of the VMs to migrate.
+* The nbdkit service exports every disk attached to the proxy VM, including its own system disk, read-only to anyone who can reach the port. Restricting the port to the conversion host addresses is part of the design.
+* Each disk gets its own snapshot, taken at a slightly different moment, so the disks of a multi-disk VM are not a single point in time. Two migrations of the same VM must not run at the same time. Both caveats also apply to the VDDK transport.

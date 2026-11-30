@@ -150,15 +150,27 @@ Ensure VMware Tools are installed and running before enabling CBT.
 ====
 
 [id="ref_vmw-proxy-vm-prerequisites"]
-== Proxy VM deployment (proxy disk transport)
+== Proxy VM preparation for the proxy disk transport
 
-If you use the proxy VM disk transport method, deploy and configure a proxy VM in vCenter before migration:
+If you use the proxy VM disk transport, prepare a proxy VM in vSphere before migration:
 
-* Deploy a Linux VM (RHEL 9 or CentOS Stream 9) in the same vCenter as the source VMs.
-* Enable disk UUID support on the proxy VM (`disk.EnableUUID=TRUE`).
-* Install nbdkit on the proxy VM.
-* Configure passwordless sudo for the proxy VM user.
-* Configure the firewall to allow NBD traffic on the configured port range (default: 10809-10869).
-* Ensure network connectivity from the destination conversion host to the proxy VM.
+* Create a Linux VM (RHEL or CentOS Stream 9 or 10) in the same vCenter as the source VMs, on an ESXi host that can access their datastores.
+* Give the proxy VM a PVSCSI or LSI Logic SCSI controller. Disk hot-add does not work on IDE controllers.
+* Set `disk.EnableUUID=TRUE` on the proxy VM and power cycle it, so that hot-added disks appear as `/dev/disk/by-id/wwn-*` links.
+* Install nbdkit and the `nbdkit-basic-plugins` package on the proxy VM, and run the export service.
+* Open the NBD port, 10809/TCP by default, for the conversion host addresses only.
+* Ensure that the conversion host can reach the proxy VM on that port.
 
-For detailed deployment instructions, see xref:proc_vmw-deploying-proxy-vm[].
+The `proxy_vm` role performs the software side of this preparation. For deployment instructions, see xref:proc_vmw-deploying-proxy-vm[].
+
+The proxy disk transport needs no credentials for the proxy VM, and replaces the port 902/TCP requirement towards ESXi hosts with a connection to the proxy VM:
+
+.Network requirements with the proxy disk transport
+[options="header"]
+|===
+| Port / Protocol | Direction | Source / Destination | Purpose
+
+| 443/TCP | Egress | VMware vCenter | Authentication, VM metadata, snapshots, and disk attach and detach operations.
+
+| 10809/TCP | Egress | Proxy VM | Reads the hot-added source disks from the nbdkit service of the proxy VM.
+|===

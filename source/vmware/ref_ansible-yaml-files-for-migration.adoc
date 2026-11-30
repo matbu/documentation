@@ -164,35 +164,24 @@ ansible-playbook -i inventory.yml \
 [id="ref_vmw-proxy-vm-configuration"]
 == Proxy VM transport configuration
 
-To use proxy VM transport instead of VDDK, configure the transport method and proxy VM connection parameters.
-
-In `myvars.yml`:
+To read the source disks through a proxy VM instead of through VDDK, set the transport and point it at the proxy VM in `myvars.yml`:
 
 [source,yaml]
 ----
-# Use proxy VM transport:
+# Read the disks from the nbdkit service of a proxy VM in vSphere:
 transport: proxy
 
-# Proxy VM IP address or hostname:
-proxy_vm_address: 192.168.100.50
+# Name or inventory path of the proxy VM in vCenter (required):
+proxy_vm_name: proxy-vm
 
-# Optional: proxy VM username (default: cloud-user):
-proxy_vm_user: migration-user
+# Optional. Address the conversion host uses to reach nbdkit on the proxy VM.
+# Empty: the address reported by VMware Tools.
+proxy_vm_ip: 10.0.0.55
 
-# Optional: proxy VM name in vCenter (default: osm-proxy):
-proxy_vm_name: migration-proxy-01
-
-# Optional: NBD port range (defaults: 10809-10869):
-proxy_port_min: 10809
-proxy_port_max: 10869
+# Optional. Port of the nbdkit service of the proxy VM (default: 10809):
+proxy_vm_nbd_port: 10809
 ----
 
-In `secrets.yml`:
+No entry is added to `secrets.yml` for the proxy VM: nothing is executed inside it, so the migration needs no credentials for it. The existing `vcenter_*` credentials are used to attach and detach the disks.
 
-[source,yaml]
-----
-# Proxy VM user password (for VMware guest operations):
-proxy_vm_password: my-proxy-password
-----
-
-For a complete reference of proxy VM variables, see xref:ref_vmw-proxy-vm-variables[].
+Prepare the proxy VM before the first migration, as described in xref:proc_vmw-deploying-proxy-vm[]. For a complete reference of proxy VM variables, see xref:ref_vmw-proxy-vm-variables[].

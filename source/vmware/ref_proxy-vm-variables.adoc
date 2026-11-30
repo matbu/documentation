@@ -3,67 +3,97 @@
 = Proxy VM transport variables
 
 [role="_abstract"]
-Configure proxy VM transport by setting the transport method and proxy VM connection parameters in your variables file.
+Select the proxy VM disk transport and point it at the proxy VM with the following variables. No credentials for the proxy VM are needed: a migration never executes anything inside it.
 
-== Enabling proxy VM transport
+== Selecting the transport
 
-To use proxy VM transport instead of VDDK, set the transport variable:
+`transport`:: Disk transport used to read the source disks.
++
+`vddk` runs nbdkit with the VDDK plugin on the conversion host, which reads the disks from ESXi. `proxy` hot-adds the snapshot disk to the proxy VM and reads it from the nbdkit service running there.
++
+*Default:* `vddk`
++
+*Values:* `vddk`, `proxy`
 
-[source,yaml]
-----
-transport: proxy
-----
+The `import_workloads` and `conversion_host` roles derive `import_workloads_transport` and `conversion_host_transport` from `transport`. Set `import_workloads_transport` directly only when you override the role variable rather than the global one.
 
-Or for import-only configuration:
+== Proxy VM variables
 
-[source,yaml]
-----
-import_workloads_transport: proxy
-----
-
-== Proxy VM connection variables
-
-`proxy_vm_address`:: IP address or hostname of the proxy VM deployed in vCenter. The destination conversion host must be able to reach this address.
+`proxy_vm_name`:: Name or inventory path of the proxy VM in vCenter.
 +
 *Required* when `transport: proxy`.
 +
-Example: `proxy_vm_address: 192.168.100.50`
+*Default:* empty
++
+Example: `proxy_vm_name: proxy-vm`
 
-`proxy_vm_user`:: Username for SSH and guest operations on the proxy VM. This user must have passwordless sudo configured.
+`proxy_vm_ip`:: IP address of the proxy VM that the conversion host uses to reach nbdkit. It must be an address of the proxy VM itself, because nbdkit binds to it.
 +
-*Default:* `cloud-user`
+*Default:* empty, which uses the IP address reported by VMware Tools.
 +
-Example: `proxy_vm_user: migration-user`
+Example: `proxy_vm_ip: 10.0.0.55`
 
-`proxy_vm_password`:: Password for the proxy VM user. Used for vSphere guest operations (VMware Tools) to run scripts inside the proxy VM.
-+
-*Required* when `transport: proxy`.
-+
-Example: `proxy_vm_password: secret-password`
-+
-Store this variable in the `secrets.yml` file and encrypt with Ansible Vault.
-
-`proxy_port_min`:: Minimum NBD port number to use on the proxy VM. Each attached disk uses one port in the range `[proxy_port_min, proxy_port_max]`.
+`proxy_vm_nbd_port`:: Port of the nbdkit service on the proxy VM. A single port serves every disk, because disks are told apart by NBD export name, so parallel migrations need no port coordination.
 +
 *Default:* `10809`
-+
-Example: `proxy_port_min: 11000`
 
-`proxy_port_max`:: Maximum NBD port number to use on the proxy VM.
+`proxy_vm_vms_list`:: VMs that the pre-check validates against the proxy VM.
 +
-*Default:* `10869` (60 ports, supporting up to 60 parallel disk attachments)
-+
-Example: `proxy_port_max: 11059`
+*Default:* the value of `vms_list`
 
-== Proxy VM reference in vCenter
-
-The proxy VM is identified by its name in vCenter:
-
-`proxy_vm_name`:: Name of the proxy VM as it appears in vCenter. The VMware Migration Kit uses this name to locate the proxy VM and perform guest operations.
+`proxy_vm_cbt_sync`:: Whether the pre-check warns when CBT is disabled on a VM.
 +
-*Default:* `osm-proxy` (the playbook searches for a VM with this name)
+*Default:* the value of `cbt_sync`
+
+`proxy_vm_vmware_insecure`:: Skip vCenter TLS certificate verification.
 +
-Example: `proxy_vm_name: migration-proxy-01`
+*Default:* the value of `vmware_insecure`
+
+`proxy_vm_check_network`:: Run the NBD reachability probe as part of the pre-check.
++
+*Default:* `true`
+
+The proxy VM variables also use `vcenter_hostname`, `vcenter_username`, `vcenter_password`, and `vcenter_datacenter`.
+
+== Variables used only to configure the proxy VM
+
+The following variables apply to the `configure.yml` tasks of the `proxy_vm` role, run by the `proxy_vm_setup` playbook. They are not used during a migration.
+
+`proxy_vm_allowed_sources`:: Conversion host addresses allowed to reach the NBD port, as the proxy VM sees them. With NAT between the clouds, this is the translated address, not the address that the conversion host sees on itself. To find it, open a connection from the conversion host to the proxy VM and read `ss -tn` on the proxy VM.
++
+*Required* by `configure.yml`.
++
+*Default:* `[]`
++
+Example: `proxy_vm_allowed_sources: ["10.46.107.2/32"]`
+
+`proxy_vm_bind_address`:: Address that nbdkit binds to. `0.0.0.0` binds everywhere, which only makes sense with a strict firewall.
++
+*Default:* `proxy_vm_ip`, or the default IPv4 address of the proxy VM.
+
+`proxy_vm_packages`:: Packages that provide nbdkit and its `file` plugin.
++
+*Default:* `nbdkit`, `nbdkit-basic-plugins`
+
+`proxy_vm_configure_firewall`:: Manage the firewalld rich rule for the NBD port.
++
+*Default:* `true`
+
+`proxy_vm_allow_power_cycle`:: Allow the role to stop and start the proxy VM to apply `disk.EnableUUID`.
++
+*Default:* `false`
+
+`proxy_vm_ssh_user`:: SSH user on the proxy VM, used for provisioning and debugging only.
++
+*Default:* `cloud-user`
+
+`proxy_vm_ssh_private_key_file`:: SSH private key for the proxy VM, used for provisioning and debugging only.
++
+*Default:* empty
+
+`proxy_vm_ssh_public_key`:: Public key to inject into a future proxy VM image. Not used yet.
++
+*Default:* empty
 
 == Example configuration
 
@@ -72,42 +102,32 @@ Minimal proxy VM transport configuration in `myvars.yml`:
 [source,yaml]
 ----
 transport: proxy
-proxy_vm_address: 192.168.100.50
+proxy_vm_name: proxy-vm
 ----
 
-In `secrets.yml`:
-
-[source,yaml]
-----
-proxy_vm_password: my-proxy-password
-----
-
-Full configuration with custom settings:
+Configuration with an explicit address and port:
 
 [source,yaml]
 ----
 transport: proxy
-proxy_vm_address: 192.168.100.50
-proxy_vm_user: migration-user
-proxy_vm_name: migration-proxy-01
-proxy_port_min: 11000
-proxy_port_max: 11059
+proxy_vm_name: proxy-vm
+proxy_vm_ip: 10.0.0.55
+proxy_vm_nbd_port: 10809
 ----
+
+[NOTE]
+====
+No proxy VM credentials belong in `secrets.yml`. The migration reaches the proxy VM over NBD and through the vSphere API only.
+====
 
 == Network and firewall requirements
 
-* The proxy VM must allow inbound TCP connections on ports `[proxy_port_min, proxy_port_max]` from the destination conversion host.
-* Configure firewall rules on the proxy VM:
+* The proxy VM must accept inbound TCP connections on `proxy_vm_nbd_port` from the conversion host.
+* The conversion host needs no inbound rule for this transport, and no access to ESXi on port 902.
+* The firewall rule applied by the `proxy_vm` role restricts the port to `proxy_vm_allowed_sources`:
 +
 [source,bash]
 ----
-sudo firewall-cmd --permanent --add-port=10809-10869/tcp
-sudo firewall-cmd --reload
-----
-
-* SELinux configuration on the proxy VM:
-+
-[source,bash]
-----
-sudo semanage port -a -t nbdkit_port_t -p tcp 10809-10869
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address=<conversion-host-ip>/32 port port=10809 protocol=tcp accept'
+firewall-cmd --reload
 ----
