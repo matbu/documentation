@@ -1,0 +1,133 @@
+:_mod-docs-content-type: REFERENCE
+[id="ref_vmw-proxy-vm-variables"]
+= Proxy VM transport variables
+
+[role="_abstract"]
+Select the proxy VM disk transport and point it at the proxy VM with the following variables. No credentials for the proxy VM are needed: a migration never executes anything inside it.
+
+== Selecting the transport
+
+`transport`:: Disk transport used to read the source disks.
++
+`vddk` runs nbdkit with the VDDK plugin on the conversion host, which reads the disks from ESXi. `proxy` hot-adds the snapshot disk to the proxy VM and reads it from the nbdkit service running there.
++
+*Default:* `vddk`
++
+*Values:* `vddk`, `proxy`
+
+The `import_workloads` and `conversion_host` roles derive `import_workloads_transport` and `conversion_host_transport` from `transport`. Set `import_workloads_transport` directly only when you override the role variable rather than the global one.
+
+== Proxy VM variables
+
+`proxy_vm_name`:: Name or inventory path of the proxy VM in vCenter.
++
+*Required* when `transport: proxy`.
++
+*Default:* empty
++
+Example: `proxy_vm_name: proxy-vm`
+
+`proxy_vm_ip`:: IP address of the proxy VM that the conversion host uses to reach nbdkit. It must be an address of the proxy VM itself, because nbdkit binds to it.
++
+*Default:* empty, which uses the IP address reported by VMware Tools.
++
+Example: `proxy_vm_ip: 10.0.0.55`
+
+`proxy_vm_nbd_port`:: Port of the nbdkit service on the proxy VM. A single port serves every disk, because disks are told apart by NBD export name, so parallel migrations need no port coordination.
++
+*Default:* `10809`
+
+`proxy_vm_vms_list`:: VMs that the pre-check validates against the proxy VM.
++
+*Default:* the value of `vms_list`
+
+`proxy_vm_cbt_sync`:: Whether the pre-check warns when CBT is disabled on a VM.
++
+*Default:* the value of `cbt_sync`
+
+`proxy_vm_vmware_insecure`:: Skip vCenter TLS certificate verification.
++
+*Default:* the value of `vmware_insecure`
+
+`proxy_vm_check_network`:: Run the NBD reachability probe as part of the pre-check.
++
+*Default:* `true`
+
+The proxy VM variables also use `vcenter_hostname`, `vcenter_username`, `vcenter_password`, and `vcenter_datacenter`.
+
+== Variables used only to configure the proxy VM
+
+The following variables apply to the `configure.yml` tasks of the `proxy_vm` role, run by the `proxy_vm_setup` playbook. They are not used during a migration.
+
+`proxy_vm_allowed_sources`:: Conversion host addresses allowed to reach the NBD port, as the proxy VM sees them. With NAT between the clouds, this is the translated address, not the address that the conversion host sees on itself. To find it, open a connection from the conversion host to the proxy VM and read `ss -tn` on the proxy VM.
++
+*Required* by `configure.yml`.
++
+*Default:* `[]`
++
+Example: `proxy_vm_allowed_sources: ["10.46.107.2/32"]`
+
+`proxy_vm_bind_address`:: Address that nbdkit binds to. `0.0.0.0` binds everywhere, which only makes sense with a strict firewall.
++
+*Default:* `proxy_vm_ip`, or the default IPv4 address of the proxy VM.
+
+`proxy_vm_packages`:: Packages that provide nbdkit and its `file` plugin.
++
+*Default:* `nbdkit`, `nbdkit-basic-plugins`
+
+`proxy_vm_configure_firewall`:: Manage the firewalld rich rule for the NBD port.
++
+*Default:* `true`
+
+`proxy_vm_allow_power_cycle`:: Allow the role to stop and start the proxy VM to apply `disk.EnableUUID`.
++
+*Default:* `false`
+
+`proxy_vm_ssh_user`:: SSH user on the proxy VM, used for provisioning and debugging only.
++
+*Default:* `cloud-user`
+
+`proxy_vm_ssh_private_key_file`:: SSH private key for the proxy VM, used for provisioning and debugging only.
++
+*Default:* empty
+
+`proxy_vm_ssh_public_key`:: Public key to inject into a future proxy VM image. Not used yet.
++
+*Default:* empty
+
+== Example configuration
+
+Minimal proxy VM transport configuration in `myvars.yml`:
+
+[source,yaml]
+----
+transport: proxy
+proxy_vm_name: proxy-vm
+----
+
+Configuration with an explicit address and port:
+
+[source,yaml]
+----
+transport: proxy
+proxy_vm_name: proxy-vm
+proxy_vm_ip: 10.0.0.55
+proxy_vm_nbd_port: 10809
+----
+
+[NOTE]
+====
+No proxy VM credentials belong in `secrets.yml`. The migration reaches the proxy VM over NBD and through the vSphere API only.
+====
+
+== Network and firewall requirements
+
+* The proxy VM must accept inbound TCP connections on `proxy_vm_nbd_port` from the conversion host.
+* The conversion host needs no inbound rule for this transport, and no access to ESXi on port 902.
+* The firewall rule applied by the `proxy_vm` role restricts the port to `proxy_vm_allowed_sources`:
++
+[source,bash]
+----
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address=<conversion-host-ip>/32 port port=10809 protocol=tcp accept'
+firewall-cmd --reload
+----

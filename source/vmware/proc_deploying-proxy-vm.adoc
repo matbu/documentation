@@ -1,0 +1,97 @@
+:_mod-docs-content-type: PROCEDURE
+[id="proc_vmw-deploying-proxy-vm"]
+= Deploying a proxy VM for the proxy disk transport
+
+[role="_abstract"]
+Prepare a proxy virtual machine (VM) in vSphere so that the conversion host can read source disks over NBD. The `proxy_vm` role turns a blank Fedora, CentOS Stream, or RHEL VM into a proxy VM: it installs nbdkit, deploys and enables the export service, opens the NBD port for the conversion hosts, and ensures that vSphere exposes disk UUIDs in the guest. The role is idempotent, so you can re-run it.
+
+.Prerequisites
+
+* You created a Linux VM in the vCenter that hosts the VMs to migrate, with the following characteristics:
++
+** RHEL or CentOS Stream 9 or 10, 2 to 4 vCPUs, 2 to 4 GB of RAM, and a VMXNET3 network adapter.
+** A PVSCSI or LSI Logic SCSI controller. Disk hot-add does not work on IDE controllers. Prefer PVSCSI on hardware version 14 or later, which provides 63 usable slots per controller instead of 15. Add controllers for more parallel disks.
+** Placement on an ESXi host that can access the datastores of the VMs to migrate. Add a DRS rule so that the proxy VM does not drift to a host that cannot.
+* You did not clone the proxy VM from a VM to migrate, which would produce duplicate disk UUIDs.
+* The conversion host can reach the proxy VM on the NBD port, by default 10809/TCP.
+* You have SSH access to the proxy VM, for this procedure only. A migration never connects to the proxy VM over SSH.
+* You have the `vcenter_hostname`, `vcenter_username`, `vcenter_password`, and `vcenter_datacenter` values, which the role uses to set `disk.EnableUUID` if needed.
+
+.Procedure
+
+. Add the proxy VM to your inventory in a `proxy_vm` group:
++
+[source,yaml]
+----
+proxy_vm:
+  hosts:
+    10.0.0.55:
+      ansible_ssh_user: cloud-user
+      ansible_ssh_private_key_file: /home/stack/.ssh/proxy-vm
+----
+
+. Determine the address of the conversion host as the proxy VM sees it. With NAT between the clouds, this is the translated address, not the address that the conversion host sees on itself. To find it, open a connection from the conversion host to the proxy VM and read `ss -tn` on the proxy VM.
+
+. Run the setup playbook:
++
+[source,bash]
+----
+ansible-playbook -i inventory.yml \
+  os_migrate.vmware_migration_kit.proxy_vm_setup \
+  -e @secrets.yml \
+  -e proxy_vm_name=proxy-vm \
+  -e '{"proxy_vm_allowed_sources": ["10.46.107.2/32"]}'
+----
++
+`proxy_vm_name` is the name or inventory path of the proxy VM in vCenter. `proxy_vm_allowed_sources` lists the conversion host addresses allowed to reach the NBD port. Both are required.
+
+. If the role reports that `disk.EnableUUID` was set, power cycle the proxy VM and run the playbook again.
++
+Without `disk.EnableUUID=TRUE`, hot-added disks have no `/dev/disk/by-id/wwn-*` link, cannot be identified, and the migration refuses to use them. The setting only takes effect after a power cycle. To let the role shut the VM down and start it again itself, add `-e proxy_vm_allow_power_cycle=true`.
+
+.Verification
+
+. Run the pre-check playbook from the conversion host:
++
+[source,bash]
+----
+ansible-playbook -i inventory.yml \
+  os_migrate.vmware_migration_kit.proxy_precheck \
+  -e @secrets.yml -e @myvars.yml
+----
++
+The pre-check runs the `proxy_precheck` module on the conversion host and changes nothing on either side. It verifies the following:
++
+** The proxy VM exists, is powered on, has `disk.EnableUUID=TRUE`, and has a SCSI controller with free slots.
+** The nbdkit service answers from the conversion host and serves the disks of the proxy VM by by-id name, read-only. This validates routing, NAT, the firewall, and the service configuration at once.
+** For each VM in `vms_list`: the VM exists, it is not the proxy VM, every disk is on a datastore that the proxy ESXi host can access, no disk is an independent disk or a physical-mode RDM, and no disk UUID is shared with the proxy VM. The pre-check warns when `cbt_sync` is requested and CBT is disabled on a VM.
+
+. Review the printed check results. The playbook fails if any check fails.
+
+[NOTE]
+====
+`playbooks/migration.yml` runs these pre-checks on every migration when the transport is `proxy`. To skip them, for example when re-running against a lab you have just validated, set `run_prechecks=false`. To skip only the NBD reachability probe and keep the rest, set `proxy_vm_check_network=false`.
+====
+
+[id="proc_vmw-deploying-proxy-vm-manual"]
+== Preparing the proxy VM by hand
+
+If you prefer not to use the `proxy_vm` role, perform the equivalent steps yourself on the proxy VM:
+
+[source,bash]
+----
+dnf install -y nbdkit nbdkit-basic-plugins
+printf 'OSM_NBD_ADDRESS=10.0.0.55\nOSM_NBD_PORT=10809\n' > /etc/sysconfig/osm-nbdkit
+cp osm-nbdkit.service /etc/systemd/system/      # from the proxy_vm role files/ directory
+systemctl daemon-reload
+systemctl enable --now osm-nbdkit
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address=<conversion-host-ip>/32 port port=10809 protocol=tcp accept'
+firewall-cmd --reload
+----
+
+`OSM_NBD_ADDRESS` must be an address of the proxy VM itself, the one the conversion host connects to. Set `disk.EnableUUID=TRUE` on the VM in vCenter and power cycle it if `/dev/disk/by-id/wwn-*` links are missing.
+
+[WARNING]
+====
+The nbdkit service exports every disk attached to the proxy VM, including its own system disk, read-only to anyone who can reach the port. Restricting the port to the conversion host addresses is part of the design. Consider nbdkit TLS-PSK as well when the traffic leaves a trusted network.
+====
