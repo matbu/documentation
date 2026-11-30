@@ -94,6 +94,25 @@ Documentation is automatically built and deployed to GitHub Pages when changes a
 - **Deploy**: Uploads build artifacts from `build/` directory to GitHub Pages
 - **URL**: Deployed to the repository's GitHub Pages URL
 
+### Documentation sync from the source repositories
+
+`.github/workflows/doc-sync-prs.yml` runs `.github/scripts/doc_sync.py`, which documents changes made in
+`os-migrate/vmware-migration-kit` and `os-migrate/os-migrate` and opens a pull request here.
+
+- **Scope**: *merged* PRs only. An open PR is a moving target, and documenting its first push produces content for
+  code that never shipped.
+- **Triggers**: a `repository_dispatch` sent by the source repository when a PR merges (hook template in
+  `.github/source-repo-hook/doc-sync-dispatch.yml`), a daily schedule as a safety net, and manual dispatch.
+- **Ledger**: `.github/doc-sync-state.json` records the decision for each source PR, keyed by merge commit. It is
+  what distinguishes "checked and skipped" from "never looked at", and it is committed back to `main` by the
+  workflow. Deleting an entry forces a re-sync, and the job summary lists merged PRs with no decision.
+- **Re-syncing one PR**: dispatch the workflow with `force_prs`, for example `vmware-migration-kit#288`. The doc
+  branch is regenerated only while every commit on it was written by the workflow; once a human has committed to
+  it, the run comments instead of overwriting.
+- **Source material**: role defaults, role README files, playbooks and module `DOCUMENTATION` blocks are sent to
+  the model whole, as they stand at the merge commit, because a patch does not show the final state of a
+  variable. Implementation and test sources are sent as patches with the remaining budget.
+
 ## Important Notes for Code Assistance
 
 ### File Path Patterns

@@ -1,8 +1,24 @@
 name: Sync Documentation from Source PRs
 
+# Documents source PRs once they are merged. An open PR is a moving target:
+# documenting its first push produces content for code that never shipped.
+#
+# Triggers:
+#   - repository_dispatch, sent by the source repositories when a PR merges
+#     (see .github/source-repo-hook/doc-sync-dispatch.yml). This is the normal
+#     path, and it runs within a minute of the merge.
+#   - schedule, as a safety net for dispatches that were lost or for source
+#     repositories that have no hook yet.
+#   - workflow_dispatch, to re-sync specific PRs through the force_prs input.
+#
+# What has been looked at and what was decided is tracked in
+# .github/doc-sync-state.json, committed back by the last step of this job.
+
 on:
   schedule:
     - cron: '0 8 * * *'
+  repository_dispatch:
+    types: [source-pr-merged]
   workflow_dispatch:
     inputs:
       repos:
@@ -10,11 +26,19 @@ on:
         default: 'vmware-migration-kit,os-migrate'
         type: string
       days_back:
-        description: 'How many days back to look for PRs'
+        description: 'How many days back to look for merged PRs'
         default: '1'
         type: string
+      force_prs:
+        description: 'Re-sync these PRs whatever the ledger says, e.g. vmware-migration-kit#288'
+        default: ''
+        type: string
+      audit_days:
+        description: 'How many days back to list merged PRs with no decision'
+        default: '30'
+        type: string
       dry_run:
-        description: 'Dry run: analyze only, do not create PRs'
+        description: 'Dry run: analyze only, do not create PRs or update the ledger'
         default: true
         type: boolean
 
@@ -33,10 +57,12 @@ jobs:
     steps:
       # doc_sync.py computes the changes from this checkout and commits them on top of it,
       # so always check out the default branch, whatever ref the workflow was dispatched from.
+      # The token must be able to push: the ledger is committed back at the end of the job.
       - name: Checkout documentation repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
+          token: ${{ secrets.OSM_GITHUB_TOKEN }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -46,7 +72,31 @@ jobs:
       - name: Install dependencies
         run: pip install "anthropic[vertex]" PyGithub
 
-      - name: Sync documentation from source PRs
+      - name: Resolve the PRs to sync
+        id: scope
+        env:
+          # On a repository_dispatch the source repo names the PR that merged.
+          # Passed through the environment rather than interpolated into the
+          # script, because it comes from another repository.
+          DISPATCH_REPO: ${{ github.event.client_payload.repo }}
+          DISPATCH_PR: ${{ github.event.client_payload.pr_number }}
+          INPUT_FORCE_PRS: ${{ inputs.force_prs }}
+        run: |
+          set -euo pipefail
+          force="${INPUT_FORCE_PRS:-}"
+          if [ -n "${DISPATCH_REPO:-}" ] && [ -n "${DISPATCH_PR:-}" ]; then
+            case "$DISPATCH_REPO" in
+              *[!a-zA-Z0-9._-]*) echo "Unexpected repo in client_payload: $DISPATCH_REPO" >&2; exit 1 ;;
+            esac
+            case "$DISPATCH_PR" in
+              ''|*[!0-9]*) echo "Unexpected pr_number in client_payload: $DISPATCH_PR" >&2; exit 1 ;;
+            esac
+            force="${force:+$force,}${DISPATCH_REPO}#${DISPATCH_PR}"
+          fi
+          echo "force_prs=$force" >> "$GITHUB_OUTPUT"
+          echo "Forced PRs: ${force:-(none)}"
+
+      - name: Sync documentation from merged source PRs
         env:
           CLAUDE_CODE_USE_VERTEX: 1
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
@@ -55,9 +105,37 @@ jobs:
           SOURCE_ORG: os-migrate
           TARGET_REPOS: ${{ inputs.repos || 'vmware-migration-kit,os-migrate' }}
           DAYS_BACK: ${{ inputs.days_back || '1' }}
+          AUDIT_DAYS: ${{ inputs.audit_days || '30' }}
+          FORCE_PRS: ${{ steps.scope.outputs.force_prs }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           DOCS_REPO: ${{ github.repository }}
         run: python .github/scripts/doc_sync.py
+
+      # Runs even when the sync step failed, so that the PRs it did decide on
+      # are not analysed again on the next run.
+      - name: Commit the sync ledger
+        if: always() && inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- .github/doc-sync-state.json; then
+            echo "Ledger unchanged."
+            exit 0
+          fi
+          git config user.name "os-migrate-bot"
+          git config user.email "os-migrate-bot@users.noreply.github.com"
+          git add .github/doc-sync-state.json
+          # [skip ci] keeps this from rebuilding and redeploying the site: the
+          # ledger is not part of the published documentation.
+          git commit -m "chore: update doc sync ledger [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash && git push; then
+              exit 0
+            fi
+            echo "Push attempt $attempt failed, retrying."
+            sleep 5
+          done
+          echo "Could not push the ledger." >&2
+          exit 1
 
       - name: Upload analysis report
         if: always()
@@ -66,4 +144,4 @@ jobs:
           name: doc-sync-report
           path: doc-sync-report.json
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 30

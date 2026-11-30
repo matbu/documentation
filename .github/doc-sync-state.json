@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "repos": {
+    "os-migrate": {
+      "817": {
+        "merge_commit": "6f0f7be4d9e483f558787a7641ac83ebac1dcbb9",
+        "merged_at": "2026-11-06T09:05:49+01:00",
+        "title": "Release 1.1.0",
+        "decision": "documented",
+        "reason": "https://github.com/os-migrate/documentation/pull/58",
+        "doc_pr": 58,
+        "synced_at": "2026-11-30T00:00:00+00:00"
+      }
+    },
+    "vmware-migration-kit": {
+      "288": {
+        "merge_commit": "16f96ec0149f8ff2784fef7f1f7b0ad2258fad55",
+        "merged_at": "2026-11-27T14:18:49-05:00",
+        "title": "Add migration via a proxy VM in VCenter",
+        "decision": "documented",
+        "reason": "https://github.com/os-migrate/documentation/pull/63, corrected by hand against the merge commit",
+        "doc_pr": 63,
+        "synced_at": "2026-11-30T00:00:00+00:00"
+      }
+    }
+  }
+}
