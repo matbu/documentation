@@ -1,0 +1,43 @@
+# Template, not active in this repository.
+#
+# Copy this file to .github/workflows/doc-sync-dispatch.yml in each source
+# repository (os-migrate/vmware-migration-kit, os-migrate/os-migrate) to tell
+# the documentation repository that a PR has merged.
+#
+# Without it the documentation sync still runs, but only on its daily
+# schedule, so a PR merged just after a run waits up to a day. With it the
+# sync starts within a minute of the merge.
+#
+# Requires a repository or organisation secret DOCS_DISPATCH_TOKEN holding a
+# token with "contents: write" on os-migrate/documentation. The same token the
+# documentation repository uses as OSM_GITHUB_TOKEN works.
+#
+# Add the label "skip-docs" to a PR to keep it out of the documentation sync.
+# The documentation workflow honours that label as well, this is only an
+# early exit.
+
+name: Notify the documentation repository
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: >-
+      github.event.pull_request.merged == true
+      && !contains(github.event.pull_request.labels.*.name, 'skip-docs')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tell the documentation repository the PR merged
+        env:
+          GH_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SOURCE_REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          jq -n --arg repo "$SOURCE_REPO" --argjson pr "$PR_NUMBER" \
+            '{event_type: "source-pr-merged", client_payload: {repo: $repo, pr_number: $pr}}' \
+          | gh api repos/os-migrate/documentation/dispatches --method POST --input -

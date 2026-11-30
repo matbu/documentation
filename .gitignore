@@ -12,3 +12,9 @@ docs/
 # Bundler local install path
 vendor/
 .bundle/
+
+# Python
+__pycache__/
+
+# Doc sync run artefact (the ledger .github/doc-sync-state.json is tracked)
+doc-sync-report.json
