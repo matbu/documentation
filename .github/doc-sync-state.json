@@ -10,6 +10,15 @@
         "reason": "https://github.com/os-migrate/documentation/pull/58",
         "doc_pr": 58,
         "synced_at": "2026-11-30T00:00:00+00:00"
+      },
+      "825": {
+        "merge_commit": "9122d2682ad5acb4a9d87fd65706603c1c6d2788",
+        "merged_at": "2026-12-02 13:48:31+00:00",
+        "title": "Add allowed_address_pairs support for port creation",
+        "decision": "documented",
+        "reason": "https://github.com/os-migrate/documentation/pull/64",
+        "doc_pr": 64,
+        "synced_at": "2026-12-03T10:03:28+00:00"
       }
     },
     "vmware-migration-kit": {
