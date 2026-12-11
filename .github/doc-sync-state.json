@@ -37,6 +37,15 @@
         "reason": "Pure CI/build system change with no user-visible impact. The PR adds automatic cleanup of vendored files after build/test targets and gitignores the vendored files. These are internal build mechanics that do not affect how users install, configure, or run os-migrate. The vendored files are already excluded from the built collection tarball via galaxy.yml build_ignore (unchanged), so the collection artifact is unaffected. Users interact with the collection through Ansible Galaxy or the built tarball, not the git repository's vendored file management.",
         "doc_pr": null,
         "synced_at": "2026-12-05T16:57:57+00:00"
+      },
+      "829": {
+        "merge_commit": "716b131313e0c516545fea8f6cb6a034381c3d28",
+        "merged_at": "2026-12-10 17:34:01+00:00",
+        "title": "Export delete on termination as ansible variables",
+        "decision": "error",
+        "reason": "404 Publisher model `projects/itpc-gcp-core-pe-eng-claude/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-5` was not found or your project does not have access to it. Ensure you are using a valid model name and that the model is available in the specified region. For more information, see: https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/locations. (path: /v1/projects/itpc-gcp-core-pe-eng-claude/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-5:rawPredict)",
+        "doc_pr": null,
+        "synced_at": "2026-12-11T01:21:32+00:00"
       }
     },
     "vmware-migration-kit": {
