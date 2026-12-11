@@ -196,7 +196,7 @@ def _env(name: str, default: str) -> str:
     return (os.getenv(name) or "").strip() or default
 
 
-CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5-5")
+CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5")
 # Thinking depth and token spend. This model defaults to "medium"; documentation
 # accuracy is the whole point of this job, so ask for more.
 CLAUDE_EFFORT = _env("CLAUDE_EFFORT", "high")
