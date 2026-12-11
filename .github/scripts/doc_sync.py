@@ -43,6 +43,9 @@ Optional env vars:
   DOCS_REPO     Full repo name for the documentation repo (default: os-migrate/documentation)
   DRY_RUN       Set to "true" to skip PR creation and ledger writes (default: false)
   DOCS_ROOT     Path of the documentation checkout (default: current directory)
+  CLAUDE_MODEL  Model to generate with (default: claude-opus-5-5)
+  CLAUDE_EFFORT low|medium|high|xhigh|max (default: high)
+  ANTHROPIC_VERTEX_REGION  Vertex region (default: global, which lets Vertex route)
 """
 
 import fnmatch
@@ -184,7 +187,62 @@ RELEASE_TITLE_PATTERNS = [
     re.compile(r"(?i)^bump\s+(major|minor|patch)?\s*release"),
 ]
 
-CLAUDE_MODEL = "claude-sonnet-4-5"
+def _env(name: str, default: str) -> str:
+    """os.getenv, treating the empty string as unset.
+
+    An unset GitHub Actions repository variable arrives as "", not as a missing
+    variable, so a plain os.getenv default would never apply.
+    """
+    return (os.getenv(name) or "").strip() or default
+
+
+CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5-5")
+# Thinking depth and token spend. This model defaults to "medium"; documentation
+# accuracy is the whole point of this job, so ask for more.
+CLAUDE_EFFORT = _env("CLAUDE_EFFORT", "high")
+# "global" lets Vertex route the request itself. A single region only works
+# where that model is actually served, which is how the us-east5 pin broke.
+VERTEX_REGION = _env("ANTHROPIC_VERTEX_REGION", "global")
+
+# Structured output schemas. The model is constrained to these shapes rather
+# than asked for JSON in prose, so a malformed answer cannot reach the parser.
+ANALYSIS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "needs_docs": {"type": "boolean"},
+        "skip_reason": {"type": "string"},
+        "target_files": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["needs_docs", "skip_reason", "target_files"],
+    "additionalProperties": False,
+}
+
+CHANGES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "needs_docs": {"type": "boolean"},
+        "skip_reason": {"type": "string"},
+        "changes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": ["append", "new_topic"]},
+                    "file": {"type": "string"},
+                    # Empty for an append; the topic to follow for a new_topic.
+                    "include_after": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["type", "file", "include_after", "content"],
+                "additionalProperties": False,
+            },
+        },
+        "pr_title": {"type": "string"},
+        "pr_body": {"type": "string"},
+    },
+    "required": ["needs_docs", "skip_reason", "changes", "pr_title", "pr_body"],
+    "additionalProperties": False,
+}
 
 SYSTEM_PROMPT = """You are a technical documentation writer for the OS Migrate project, an open source Ansible toolbox for parallel cloud migration (VMware to OpenStack, and OpenStack to OpenStack).
 
@@ -580,20 +638,38 @@ def _make_claude_client():
         tmp.close()
         os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = tmp.name
 
-    return anthropic.AnthropicVertex(project_id=vertex_project, region="us-east5")
+    return anthropic.AnthropicVertex(project_id=vertex_project, region=VERTEX_REGION)
 
 
-def _ask_json(client, user_message: str, max_tokens: int) -> dict:
-    response = client.messages.create(
+def _ask_json(client, user_message: str, max_tokens: int, schema: dict) -> dict:
+    """Ask the model for an object matching *schema* and return it.
+
+    Streamed because a long topic file plus thinking can take a while, and a
+    non-streaming request of this size risks hitting the HTTP timeout.
+    """
+    with client.messages.stream(
         model=CLAUDE_MODEL,
         max_tokens=max_tokens,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_message}],
-    )
-    text = response.content[0].text.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
+        output_config={
+            "effort": CLAUDE_EFFORT,
+            "format": {"type": "json_schema", "schema": schema},
+        },
+    ) as stream:
+        response = stream.get_final_message()
+
+    if response.stop_reason == "refusal":
+        explanation = getattr(response.stop_details, "explanation", "") or ""
+        raise RuntimeError(f"the model declined this request. {explanation}".strip())
+    if response.stop_reason == "max_tokens":
+        raise RuntimeError(f"the model reached max_tokens ({max_tokens}) before finishing its answer")
+
+    # Thinking is always on with this model, so the answer is not content[0]:
+    # the text blocks come after the thinking blocks.
+    text = "".join(block.text for block in response.content if block.type == "text").strip()
+    if not text:
+        raise RuntimeError(f"the model returned no text block (stop_reason: {response.stop_reason})")
     return json.loads(text)
 
 
@@ -619,13 +695,11 @@ def analyse_pr(client, pr, repo_name: str, catalog: dict, sources: str) -> dict:
 **Documentation catalog** (the only published files; headings are listed under each topic):
 {catalog_summary(catalog)}
 
-Return ONLY a valid JSON object (no markdown fences) with exactly these fields:
-{{
-  "needs_docs": <boolean>,
-  "skip_reason": "<string, required when needs_docs is false>",
-  "target_files": ["<up to {MAX_TARGET_FILES} catalog paths: the topics to extend, the topics a new topic should follow, and related topics to check for existing coverage>"]
-}}"""
-    return _ask_json(client, message, 1_024)
+Fill the fields of the response schema:
+- needs_docs: whether this PR needs documentation.
+- skip_reason: why not, when needs_docs is false. Empty string otherwise.
+- target_files: up to {MAX_TARGET_FILES} catalog paths: the topics to extend, the topics a new topic should follow, and related topics to check for existing coverage. Empty list when needs_docs is false."""
+    return _ask_json(client, message, 8_000, ANALYSIS_SCHEMA)
 
 
 def generate_changes(client, pr, repo_name: str, catalog: dict, target_files: list, sources: str) -> dict:
@@ -663,15 +737,13 @@ Rules:
 - Every [id] you define must be new. Every xref must point to an anchor in the catalog or one you define.
 - Every variable name, default value, file name, package name, port and command you write must appear verbatim in the source material above.
 
-Return ONLY a valid JSON object (no markdown fences) with exactly these fields:
-{{
-  "needs_docs": <boolean>,
-  "skip_reason": "<string, required when needs_docs is false>",
-  "changes": [<change objects>],
-  "pr_title": "<short documentation PR title, without the source PR reference>",
-  "pr_body": "<markdown body for the documentation PR: what was documented and where>"
-}}"""
-    return _ask_json(client, message, 8_192)
+Fill the fields of the response schema:
+- needs_docs: whether this PR needs documentation.
+- skip_reason: why not, when needs_docs is false. Empty string otherwise.
+- changes: the change objects described above. Empty list when needs_docs is false. Set include_after to the empty string on an append change.
+- pr_title: a short documentation PR title, without the source PR reference.
+- pr_body: a markdown body for the documentation PR, saying what was documented and where."""
+    return _ask_json(client, message, 32_000, CHANGES_SCHEMA)
 
 
 # ---------------------------------------------------------------------------
@@ -851,7 +923,7 @@ def write_summary(report: list, unchecked: list):
 
 
 def main():
-    from github import Github, GithubException
+    from github import Auth, Github, GithubException
 
     catalog = build_catalog()
     editable = [rel for rel, info in catalog.items() if info["editable"]]
@@ -861,7 +933,7 @@ def main():
 
     forced = parse_force_prs()
     ledger = load_ledger()
-    gh_client = Github(os.environ["OSM_GITHUB_TOKEN"])
+    gh_client = Github(auth=Auth.Token(os.environ["OSM_GITHUB_TOKEN"]))
     claude_client = _make_claude_client()
 
     doc_repo = gh_client.get_repo(DOCS_REPO)

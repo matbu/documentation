@@ -101,6 +101,12 @@ jobs:
           CLAUDE_CODE_USE_VERTEX: 1
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.ANTHROPIC_VERTEX_PROJECT_ID }}
+          # Repository variables, all optional. Leave ANTHROPIC_VERTEX_REGION
+          # unset for "global", which lets Vertex route the request: pinning a
+          # single region only works where that model is actually served.
+          ANTHROPIC_VERTEX_REGION: ${{ vars.ANTHROPIC_VERTEX_REGION }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT }}
           OSM_GITHUB_TOKEN: ${{ secrets.OSM_GITHUB_TOKEN }}
           SOURCE_ORG: os-migrate
           TARGET_REPOS: ${{ inputs.repos || 'vmware-migration-kit,os-migrate' }}
