@@ -40,7 +40,7 @@ ansible-playbook -i inventory.yml \
   os_migrate.vmware_migration_kit.proxy_vm_setup \
   -e @secrets.yml \
   -e proxy_vm_name=proxy-vm \
-  -e '{"proxy_vm_allowed_sources": ["10.46.107.2/32"]}'
+  -e '{"proxy_vm_allowed_sources": ["10.20.30.40/32"]}'
 ----
 +
 `proxy_vm_name` is the name or inventory path of the proxy VM in vCenter. `proxy_vm_allowed_sources` lists the conversion host addresses allowed to reach the NBD port. Both are required.
