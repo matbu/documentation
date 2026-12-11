@@ -43,7 +43,7 @@ Optional env vars:
   DOCS_REPO     Full repo name for the documentation repo (default: os-migrate/documentation)
   DRY_RUN       Set to "true" to skip PR creation and ledger writes (default: false)
   DOCS_ROOT     Path of the documentation checkout (default: current directory)
-  CLAUDE_MODEL  Model to generate with (default: claude-opus-5-5)
+  CLAUDE_MODEL  Model to generate with (default: claude-opus-5)
   CLAUDE_EFFORT low|medium|high|xhigh|max (default: high)
   ANTHROPIC_VERTEX_REGION  Vertex region (default: global, which lets Vertex route)
 """
