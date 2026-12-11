@@ -65,7 +65,7 @@ The following variables apply to the `configure.yml` tasks of the `proxy_vm` rol
 +
 *Default:* `[]`
 +
-Example: `proxy_vm_allowed_sources: ["10.46.107.2/32"]`
+Example: `proxy_vm_allowed_sources: ["10.20.30.40/32"]`
 
 `proxy_vm_bind_address`:: Address that nbdkit binds to. `0.0.0.0` binds everywhere, which only makes sense with a strict firewall.
 +
